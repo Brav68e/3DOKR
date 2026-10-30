@@ -1,0 +1,71 @@
+﻿services:
+  vote:
+    image: 127.0.0.1:5000/vote:latest
+    ports:
+      - "8080:8080"
+    networks:
+      - front-tier
+    deploy:
+      replicas: 2
+      restart_policy:
+        condition: on-failure
+
+  redis:
+    image: redis:alpine
+    networks:
+      - front-tier
+      - back-tier
+    deploy:
+      replicas: 1
+      restart_policy:
+        condition: on-failure
+
+  worker:
+    image: 127.0.0.1:5000/worker:latest
+    networks:
+      - back-tier
+    deploy:
+      replicas: 1
+      restart_policy:
+        condition: on-failure
+
+  db:
+    image: postgres:15-alpine
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: postgres
+    volumes:
+      - nfs-postgres-data:/var/lib/postgresql/data
+    networks:
+      - back-tier
+    deploy:
+      replicas: 1
+      restart_policy:
+        condition: on-failure
+
+  result:
+    image: 127.0.0.1:5000/result:latest
+    ports:
+      - "8081:80"
+    networks:
+      - front-tier
+      - back-tier
+    deploy:
+      replicas: 1
+      restart_policy:
+        condition: on-failure
+
+networks:
+  front-tier:
+    driver: overlay
+  back-tier:
+    driver: overlay
+
+volumes:
+  nfs-postgres-data:
+    driver: local
+    driver_opts:
+      type: "nfs"
+      o: "addr=192.168.10.100,rw,nolock,soft"  # IP du Manager (Serveur NFS)
+      device: ":/var/nfs/postgres_data"
