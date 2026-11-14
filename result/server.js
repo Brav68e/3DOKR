@@ -1,6 +1,4 @@
 let express = require("express"),
-  async = require("async"),
-  pg = require("pg"),
   path = require("path"),
   cookieParser = require("cookie-parser"),
   bodyParser = require("body-parser"),
@@ -9,12 +7,14 @@ let express = require("express"),
   server = require("http").Server(app),
   io = require("socket.io")(server)
 
-io.set("transports", ["polling"])
+// WebSocket uniquement : le polling HTTP exige des sessions collantes des que
+// plusieurs replicas tournent derriere le routing mesh de Swarm.
+io.set("transports", ["websocket"])
 
-const port = 8888
+const port = Number(process.env.PORT || 8888)
+const apiUrl = process.env.API_URL || "http://api:3000"
 
 io.sockets.on("connection", function (socket) {
-
   socket.emit("message", {text: "Welcome!"})
 
   socket.on("subscribe", function (data) {
@@ -22,53 +22,21 @@ io.sockets.on("connection", function (socket) {
   })
 })
 
-const pool = new pg.Pool({
-  connectionString: "postgres://postgres:postgres@localhost/postgres",
-})
-
-async.retry(
-  {times: 1000, interval: 1000},
-  function (callback) {
-    pool.connect(function (err, client, done) {
-      if (err) {
-        console.error("Waiting for db")
-      }
-      callback(err, client)
-    })
-  },
-  function (err, client) {
-    if (err) {
-      return console.error("Giving up")
+async function getVotes() {
+  try {
+    const response = await fetch(`${apiUrl}/votes`)
+    if (!response.ok) {
+      throw new Error(`API responded with ${response.status}`)
     }
-    console.log("Connected to db")
-    getVotes(client)
-  },
-)
-
-function getVotes(client) {
-  client.query("SELECT vote, COUNT(id) AS count FROM votes GROUP BY vote", [], function (err, result) {
-    if (err) {
-      console.error("Error performing query: " + err)
-    } else {
-      const votes = collectVotesFromResult(result)
-      io.sockets.emit("scores", JSON.stringify(votes))
-    }
-
-    setTimeout(function () {
-      getVotes(client)
-    }, 1000)
-  })
+    io.sockets.emit("scores", JSON.stringify(await response.json()))
+  } catch (error) {
+    console.error("Error fetching votes from API:", error.message)
+  } finally {
+    setTimeout(getVotes, 1000)
+  }
 }
 
-function collectVotesFromResult(result) {
-  const votes = {a: 0, b: 0}
-
-  result.rows.forEach(function (row) {
-    votes[row.vote] = parseInt(row.count)
-  })
-
-  return votes
-}
+getVotes()
 
 app.use(cookieParser())
 app.use(bodyParser())
@@ -81,6 +49,10 @@ app.use(function (req, res, next) {
 })
 
 app.use(express.static(__dirname + "/views"))
+
+app.get("/healthz", function (req, res) {
+  res.json({status: "ok"})
+})
 
 app.get("/", function (req, res) {
   res.sendFile(path.resolve(__dirname + "/views/index.html"))

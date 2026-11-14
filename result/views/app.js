@@ -1,5 +1,5 @@
 const app = angular.module("catsvsdogs", [])
-const socket = io.connect({transports: ["polling"]})
+const socket = io.connect({transports: ["websocket"]})
 
 const bg1 = document.getElementById("background-stats-1")
 const bg2 = document.getElementById("background-stats-2")
