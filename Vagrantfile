@@ -4,19 +4,47 @@
 Vagrant.configure("2") do |config|
   config.vm.box = "bento/ubuntu-22.04"
 
-  # Configuration des 3 VMs
+  # Configuration des 3 VMs du cluster Swarm
   nodes = [
-    { name: "manager1", ip: "192.168.10.100", role: "manager" },
-    { name: "worker1",  ip: "192.168.10.101", role: "worker" },
-    { name: "worker2",  ip: "192.168.10.102", role: "worker" }
+    { name: "manager1", ip: "192.168.10.100" },
+    { name: "worker1",  ip: "192.168.10.101" },
+    { name: "worker2",  ip: "192.168.10.102" }
   ]
 
+  # 1. VM Dédiée au Serveur NFS (192.168.10.103)
+  config.vm.define "nfs" do |nfs|
+    nfs.vm.hostname = "nfs"
+    nfs.vm.network "private_network", ip: "192.168.10.103"
+
+    nfs.vm.provider "vmware_desktop" do |v|
+      v.gui = false
+      v.vmx["memsize"] = "1024"
+      v.vmx["numvcpus"] = "1"
+    end
+
+    nfs.vm.provision "shell", inline: <<-SHELL
+      export DEBIAN_FRONTEND=noninteractive
+      apt-get update -y
+      apt-get install -y nfs-kernel-server
+
+      mkdir -p /var/nfs/postgres_data
+      chmod 777 /var/nfs/postgres_data
+
+      if ! grep -q "/var/nfs/postgres_data" /etc/exports; then
+        echo "/var/nfs/postgres_data 192.168.10.0/24(rw,sync,no_subtree_check,no_root_squash)" >> /etc/exports
+      fi
+
+      exportfs -a
+      systemctl restart nfs-kernel-server
+    SHELL
+  end
+
+  # 2. VMs du Cluster Docker Swarm (Manager & Workers)
   nodes.each do |node|
     config.vm.define node[:name] do |nodeconfig|
       nodeconfig.vm.hostname = node[:name]
       nodeconfig.vm.network "private_network", ip: node[:ip]
 
-      # Configuration du provider VMware (Workstation / Player / Fusion)
       nodeconfig.vm.provider "vmware_desktop" do |v|
         v.gui = false
         v.vmx["memsize"] = "2048"
@@ -45,28 +73,6 @@ Vagrant.configure("2") do |config|
         # 4. Autoriser l'utilisateur vagrant à utiliser Docker sans sudo
         sudo usermod -aG docker vagrant
       SHELL
-
-      # Provisionnement spécifique au Manager (Serveur NFS)
-      if node[:role] == "manager"
-        nodeconfig.vm.provision "shell", inline: <<-SHELL
-          export DEBIAN_FRONTEND=noninteractive
-          echo "=== Configuration du Serveur NFS sur manager1 ==="
-          sudo apt-get install -y nfs-kernel-server
-
-          # Création et configuration du dossier partagé NFS pour PostgreSQL
-          sudo mkdir -p /var/nfs/postgres_data
-          sudo chown -R nobody:nogroup /var/nfs/postgres_data
-          sudo chmod 777 /var/nfs/postgres_data
-
-          # Exportation du dossier pour le sous-réseau 192.168.10.0/24
-          if ! grep -q "/var/nfs/postgres_data" /etc/exports; then
-            echo "/var/nfs/postgres_data 192.168.10.0/24(rw,sync,no_subtree_check,no_root_squash)" | sudo tee -a /etc/exports
-          fi
-
-          sudo exportfs -a
-          sudo systemctl restart nfs-kernel-server
-        SHELL
-      end
     end
   end
 end
