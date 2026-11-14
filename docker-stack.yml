@@ -1,33 +1,44 @@
-﻿services:
-  vote:
-    image: 127.0.0.1:5000/vote:latest
-    ports:
-      - "8080:8080"
-    networks:
-      - front-tier
-    deploy:
-      replicas: 2
-      restart_policy:
-        condition: on-failure
+﻿# Deploiement Docker Swarm :
+#   docker stack deploy -c docker-stack.yml voting_app
+#
+# Derive de docker-compose.yml. Differences :
+#   - images tirees du registre du cluster (127.0.0.1:5000) au lieu de "build:"
+#   - sections deploy: (replicas, mises a jour progressives, redemarrage, placement)
+#   - reseaux en driver overlay
+#   - volume PostgreSQL sur NFS, accessible depuis n'importe quel noeud
+#   - depends_on / restart ignores par Swarm : les services se reconnectent seuls
+#     (worker/api/result boucles de retry, restart_policy ci-dessous)
+#
+# Haute disponibilite : vote, result, api et worker ont 2 replicas ; le routing mesh
+# publie 8080 et 8081 sur TOUS les noeuds. Si un noeud tombe, les taches sont
+# replanifiees et les ports restent joignables via les noeuds restants.
 
+x-deploy: &deploy
+  restart_policy:
+    condition: any
+    delay: 5s
+  update_config:
+    order: start-first
+    parallelism: 1
+    failure_action: rollback
+
+services:
   redis:
-    image: redis:alpine
-    networks:
-      - front-tier
-      - back-tier
+    image: redis:7-alpine
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - redis-data:/data
+    networks: [redis-net]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
     deploy:
+      <<: *deploy
       replicas: 1
-      restart_policy:
-        condition: on-failure
-
-  worker:
-    image: 127.0.0.1:5000/worker:latest
-    networks:
-      - back-tier
-    deploy:
-      replicas: 1
-      restart_policy:
-        condition: on-failure
+      update_config:
+        order: stop-first   # un seul Redis : le volume ne peut pas etre partage
 
   db:
     image: postgres:15-alpine
@@ -37,35 +48,83 @@
       POSTGRES_DB: postgres
     volumes:
       - nfs-postgres-data:/var/lib/postgresql/data
-    networks:
-      - back-tier
+    networks: [db-net]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d postgres"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 20s
     deploy:
+      <<: *deploy
       replicas: 1
-      restart_policy:
-        condition: on-failure
+      update_config:
+        order: stop-first   # jamais deux PostgreSQL sur le meme dossier de donnees
+
+  vote:
+    image: 127.0.0.1:5000/vote:latest
+    environment:
+      REDIS_HOST: redis
+      OPTION_A: Cats
+      OPTION_B: Dogs
+    ports:
+      - "8080:8080"
+    networks: [frontend, redis-net]
+    deploy:
+      <<: *deploy
+      replicas: 2
+
+  worker:
+    image: 127.0.0.1:5000/worker:latest
+    environment:
+      REDIS_HOST: redis
+      POSTGRES_HOST: db
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: postgres
+    networks: [redis-net, db-net]
+    deploy:
+      <<: *deploy
+      replicas: 2
+
+  api:
+    image: 127.0.0.1:5000/api:latest
+    environment:
+      DATABASE_URL: postgres://postgres:postgres@db:5432/postgres
+    networks: [api-net, db-net]
+    deploy:
+      <<: *deploy
+      replicas: 2
 
   result:
     image: 127.0.0.1:5000/result:latest
+    environment:
+      API_URL: http://api:3000
     ports:
-      - "8081:80"
-    networks:
-      - front-tier
-      - back-tier
+      - "8081:8888"
+    networks: [frontend, api-net]
     deploy:
-      replicas: 1
-      restart_policy:
-        condition: on-failure
+      <<: *deploy
+      replicas: 2
 
 networks:
-  front-tier:
+  frontend:
     driver: overlay
-  back-tier:
+  redis-net:
     driver: overlay
+    internal: true
+  api-net:
+    driver: overlay
+    internal: true
+  db-net:
+    driver: overlay
+    internal: true
 
 volumes:
+  redis-data:
   nfs-postgres-data:
     driver: local
     driver_opts:
       type: "nfs"
-      o: "addr=192.168.10.100,rw,nolock,soft"  # IP du Manager (Serveur NFS)
+      o: "addr=192.168.10.103,rw,nolock,soft"
       device: ":/var/nfs/postgres_data"
