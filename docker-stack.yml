@@ -1,4 +1,4 @@
-﻿# Deploiement Docker Swarm :
+# Deploiement Docker Swarm :
 #   docker stack deploy -c docker-stack.yml voting_app
 #
 # Derive de docker-compose.yml. Differences :
@@ -28,7 +28,7 @@ services:
     command: ["redis-server", "--appendonly", "yes"]
     volumes:
       - redis-data:/data
-    networks: [redis-net]
+    networks: [back-tier]
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 5s
@@ -48,7 +48,7 @@ services:
       POSTGRES_DB: postgres
     volumes:
       - nfs-postgres-data:/var/lib/postgresql/data
-    networks: [db-net]
+    networks: [back-tier]
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U postgres -d postgres"]
       interval: 5s
@@ -69,7 +69,7 @@ services:
       OPTION_B: Dogs
     ports:
       - "8080:8080"
-    networks: [frontend, redis-net]
+    networks: [front-tier, back-tier]
     deploy:
       <<: *deploy
       replicas: 2
@@ -82,7 +82,7 @@ services:
       POSTGRES_USER: postgres
       POSTGRES_PASSWORD: postgres
       POSTGRES_DB: postgres
-    networks: [redis-net, db-net]
+    networks: [back-tier]
     deploy:
       <<: *deploy
       replicas: 2
@@ -91,7 +91,7 @@ services:
     image: 127.0.0.1:5000/api:latest
     environment:
       DATABASE_URL: postgres://postgres:postgres@db:5432/postgres
-    networks: [api-net, db-net]
+    networks: [back-tier]
     deploy:
       <<: *deploy
       replicas: 2
@@ -102,21 +102,15 @@ services:
       API_URL: http://api:3000
     ports:
       - "8081:8888"
-    networks: [frontend, api-net]
+    networks: [front-tier, back-tier]
     deploy:
       <<: *deploy
       replicas: 2
 
 networks:
-  frontend:
+  front-tier:
     driver: overlay
-  redis-net:
-    driver: overlay
-    internal: true
-  api-net:
-    driver: overlay
-    internal: true
-  db-net:
+  back-tier:
     driver: overlay
     internal: true
 

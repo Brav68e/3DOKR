@@ -33,13 +33,11 @@ docker compose ps             # tous les services doivent passer "healthy"
 - **Dépendances et santé** : chaque service a un `healthcheck` (Redis : `redis-cli ping`, PostgreSQL : `pg_isready`, vote : `/healthz` qui pingue Redis, api : `/health` qui fait `SELECT 1`, result : `/healthz`, worker : fichier `/tmp/healthy` touché à chaque tour de boucle, testé par `find -mmin -1`). `depends_on: condition: service_healthy` n'ordonne le démarrage qu'après que les dépendances sont saines (vote→redis ; worker→redis+db ; api→db ; result→api).
 - **Conteneurs qui plantent / démarrent mal** : `restart: unless-stopped`; le worker retente aussi tout seul la connexion à Redis/PostgreSQL ; le worker quitte en erreur (code 1) si la connexion est perdue en cours de route, Docker le relance.
 - **Persistance** : volumes nommés `db-data` (PostgreSQL) et `redis-data` (Redis en mode AOF). Les votes survivent à `down` / `up` (testé).
-- **Réseaux** (isolation par moindre privilège), `internal: true` = pas d'accès Internet :
-  - `frontend` : `vote` et `result` (seuls ports publiés)
-  - `redis-net` : `vote`, `worker`, `redis`
-  - `db-net` : `worker`, `api`, `db`
-  - `api-net` : `api`, `result`
+- **Réseaux** (2 réseaux) :
+  - `front-tier` : `vote` et `result` (seuls ports publiés)
+  - `back-tier` (`internal: true` = pas d'accès Internet) : tous les services (`vote`, `result`, `api`, `worker`, `redis`, `db`)
 
-  Conséquence : `vote` ne peut pas joindre PostgreSQL, `result` ne peut joindre ni Redis ni PostgreSQL, et aucun port de base n'est exposé sur l'hôte.
+  Aucun port de base de données n'est exposé sur l'hôte.
 
 ### Bonnes pratiques des Dockerfiles
 
@@ -99,7 +97,7 @@ Accès : `http://192.168.10.100:8080` (vote) et `:8081` (résultats) — ou l'IP
 ### `docker-stack.yml` (dupliqué depuis `docker-compose.yml` et adapté)
 
 - `build:` remplacé par des images du registre du cluster ; `depends_on`/`restart` (ignorés par Swarm) remplacés par `deploy.restart_policy` et par les `healthcheck` (Swarm ne route le trafic que vers les tâches saines).
-- Réseaux en `overlay` (mêmes 4 réseaux et mêmes isolations que Compose).
+- Réseaux en `overlay` (mêmes 2 réseaux `front-tier` et `back-tier` que Compose).
 - **2 replicas** pour vote, result, api, worker ; mises à jour progressives `start-first` avec rollback automatique en cas d'échec (`stop-first` pour redis/db qui n'ont qu'une instance).
 - Volume PostgreSQL de type NFS ; Redis sur volume local.
 - Le port 5432 n'est plus publié.

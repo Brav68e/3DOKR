@@ -1,11 +1,8 @@
 # Deploiement local : docker compose up -d --build
 #
-# Reseaux (moindre privilege) :
-#   frontend  : vote + result, seuls reseaux exposes a l'exterieur
-#   redis-net : vote <-> redis <-> worker                (internal)
-#   api-net   : result <-> api                           (internal)
-#   db-net    : api <-> db <-> worker                    (internal)
-# => vote ne voit pas PostgreSQL, result ne voit ni Redis ni PostgreSQL.
+# Reseaux :
+#   front-tier : vote + result, seuls services exposes a l'exterieur
+#   back-tier  : tous les services (internal : pas d'acces Internet)
 
 x-restart: &restart
   restart: unless-stopped
@@ -17,7 +14,7 @@ services:
     command: ["redis-server", "--appendonly", "yes"]   # persistance AOF
     volumes:
       - redis-data:/data
-    networks: [redis-net]
+    networks: [back-tier]
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 5s
@@ -33,7 +30,7 @@ services:
       POSTGRES_DB: ${POSTGRES_DB:-postgres}
     volumes:
       - db-data:/var/lib/postgresql/data
-    networks: [db-net]
+    networks: [back-tier]
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
       interval: 5s
@@ -51,7 +48,7 @@ services:
       OPTION_B: ${OPTION_B:-Dogs}
     ports:
       - "${VOTE_PORT:-8080}:8080"
-    networks: [frontend, redis-net]
+    networks: [front-tier, back-tier]
     depends_on:
       redis:
         condition: service_healthy
@@ -66,7 +63,7 @@ services:
       POSTGRES_USER: ${POSTGRES_USER:-postgres}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
       POSTGRES_DB: ${POSTGRES_DB:-postgres}
-    networks: [redis-net, db-net]
+    networks: [back-tier]
     depends_on:
       redis:
         condition: service_healthy
@@ -79,7 +76,7 @@ services:
     image: voting/api:latest
     environment:
       DATABASE_URL: postgres://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@db:5432/${POSTGRES_DB:-postgres}
-    networks: [api-net, db-net]
+    networks: [back-tier]
     depends_on:
       db:
         condition: service_healthy
@@ -92,18 +89,14 @@ services:
       API_URL: http://api:3000
     ports:
       - "${RESULT_PORT:-8081}:8888"
-    networks: [frontend, api-net]
+    networks: [front-tier, back-tier]
     depends_on:
       api:
         condition: service_healthy
 
 networks:
-  frontend:
-  redis-net:
-    internal: true
-  api-net:
-    internal: true
-  db-net:
+  front-tier:
+  back-tier:
     internal: true
 
 volumes:
