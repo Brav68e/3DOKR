@@ -12,3 +12,7 @@
 
 # Logs
 *.log
+.env
+
+# Vagrant (disques et etat des VM)
+.vagrant/

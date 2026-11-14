@@ -1,0 +1,111 @@
+# Deploiement local : docker compose up -d --build
+#
+# Reseaux (moindre privilege) :
+#   frontend  : vote + result, seuls reseaux exposes a l'exterieur
+#   redis-net : vote <-> redis <-> worker                (internal)
+#   api-net   : result <-> api                           (internal)
+#   db-net    : api <-> db <-> worker                    (internal)
+# => vote ne voit pas PostgreSQL, result ne voit ni Redis ni PostgreSQL.
+
+x-restart: &restart
+  restart: unless-stopped
+
+services:
+  redis:
+    <<: *restart
+    image: redis:7-alpine
+    command: ["redis-server", "--appendonly", "yes"]   # persistance AOF
+    volumes:
+      - redis-data:/data
+    networks: [redis-net]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
+  db:
+    <<: *restart
+    image: postgres:15-alpine
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
+      POSTGRES_DB: ${POSTGRES_DB:-postgres}
+    volumes:
+      - db-data:/var/lib/postgresql/data
+    networks: [db-net]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 10s
+
+  vote:
+    <<: *restart
+    build: ./vote
+    image: voting/vote:latest
+    environment:
+      REDIS_HOST: redis
+      OPTION_A: ${OPTION_A:-Cats}
+      OPTION_B: ${OPTION_B:-Dogs}
+    ports:
+      - "${VOTE_PORT:-8080}:8080"
+    networks: [frontend, redis-net]
+    depends_on:
+      redis:
+        condition: service_healthy
+
+  worker:
+    <<: *restart
+    build: ./worker
+    image: voting/worker:latest
+    environment:
+      REDIS_HOST: redis
+      POSTGRES_HOST: db
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
+      POSTGRES_DB: ${POSTGRES_DB:-postgres}
+    networks: [redis-net, db-net]
+    depends_on:
+      redis:
+        condition: service_healthy
+      db:
+        condition: service_healthy
+
+  api:
+    <<: *restart
+    build: ./api
+    image: voting/api:latest
+    environment:
+      DATABASE_URL: postgres://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@db:5432/${POSTGRES_DB:-postgres}
+    networks: [api-net, db-net]
+    depends_on:
+      db:
+        condition: service_healthy
+
+  result:
+    <<: *restart
+    build: ./result
+    image: voting/result:latest
+    environment:
+      API_URL: http://api:3000
+    ports:
+      - "${RESULT_PORT:-8081}:8888"
+    networks: [frontend, api-net]
+    depends_on:
+      api:
+        condition: service_healthy
+
+networks:
+  frontend:
+  redis-net:
+    internal: true
+  api-net:
+    internal: true
+  db-net:
+    internal: true
+
+volumes:
+  db-data:
+  redis-data:
