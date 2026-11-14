@@ -9,6 +9,8 @@ import logging
 option_a = os.getenv('OPTION_A', "Cats")
 option_b = os.getenv('OPTION_B', "Dogs")
 hostname = socket.gethostname()
+redis_host = os.getenv('REDIS_HOST', "redis")
+redis_port = int(os.getenv('REDIS_PORT', "6379"))
 
 app = Flask(__name__)
 
@@ -16,8 +18,18 @@ app.logger.setLevel(logging.INFO)
 
 def get_redis():
     if not hasattr(Flask, 'redis'):
-        Flask.redis = Redis(host="redis", port=6379, db=0, socket_timeout=5)
+        Flask.redis = Redis(host=redis_host, port=redis_port, db=0, socket_timeout=5)
     return Flask.redis
+
+@app.route("/healthz")
+def healthz():
+    # Sonde utilisee par Docker : l'application doit pouvoir joindre Redis
+    try:
+        get_redis().ping()
+        return {"status": "ok"}
+    except Exception as error:
+        app.logger.error('Redis indisponible : %s', error)
+        return {"status": "unavailable"}, 503
 
 @app.route("/", methods=['POST', 'GET'])
 def hello():
@@ -45,4 +57,4 @@ def hello():
     return resp
 
 if __name__ == "__main__":
-    app.run(host='0.0.0.0', port=8080, debug=True, threaded=True)
+    app.run(host='0.0.0.0', port=8080, debug=os.getenv('FLASK_DEBUG') == '1', threaded=True)
