@@ -1,19 +1,18 @@
 x-restart: &restart
-  restart: unless-stopped
+  deploy:
+    restart_policy:
+      condition: on-failure
 
 services:
   redis:
     <<: *restart
     image: redis:7-alpine
-    command: ["redis-server", "--appendonly", "yes"]   # persistance AOF
+    command: ["redis-server", "--appendonly", "yes"]
     volumes:
       - redis-data:/data
-    networks: [back-tier, front-tier]
-    healthcheck:
-      test: ["CMD", "redis-cli", "ping"]
-      interval: 5s
-      timeout: 3s
-      retries: 5
+    networks:
+      - back-tier
+      - front-tier
 
   db:
     <<: *restart
@@ -23,71 +22,77 @@ services:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
       POSTGRES_DB: ${POSTGRES_DB:-postgres}
     volumes:
-      - db-data:/var/lib/postgresql/data
-    networks: [back-tier]
-    healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
-      interval: 5s
-      timeout: 3s
-      retries: 10
-      start_period: 10s
+      - nfs-postgres-data:/var/lib/postgresql/data
+    networks:
+      - back-tier
 
   vote:
-    <<: *restart
-    build: ./vote
-    image: voting/vote:latest
+    image: 127.0.0.1:5000/vote:latest
     environment:
       REDIS_HOST: redis
       OPTION_A: ${OPTION_A:-Cats}
       OPTION_B: ${OPTION_B:-Dogs}
     ports:
       - "${VOTE_PORT:-8080}:8080"
-    networks: [front-tier]
+    networks:
+      - front-tier
     depends_on:
       - redis
+    deploy:
+      replicas: 2
+      restart_policy:
+        condition: on-failure
 
   worker:
     <<: *restart
-    build: ./worker
-    image: voting/worker:latest
+    image: 127.0.0.1:5000/worker:latest
     environment:
       REDIS_HOST: redis
       POSTGRES_HOST: db
       POSTGRES_USER: ${POSTGRES_USER:-postgres}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
       POSTGRES_DB: ${POSTGRES_DB:-postgres}
-    networks: [back-tier]
+    networks:
+      - back-tier
     depends_on:
       - redis
       - db
 
   api:
     <<: *restart
-    build: ./api
-    image: voting/api:latest
+    image: 127.0.0.1:5000/api:latest
     environment:
       DATABASE_URL: postgres://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@db:5432/${POSTGRES_DB:-postgres}
-    networks: [back-tier, front-tier]
+    networks:
+      - back-tier
+      - front-tier
     depends_on:
       - db
 
   result:
     <<: *restart
-    build: ./result
-    image: voting/result:latest
+    image: 127.0.0.1:5000/result:latest
     environment:
       API_URL: http://api:3000
     ports:
       - "${RESULT_PORT:-8081}:8888"
-    networks: [front-tier]
+    networks:
+      - front-tier
     depends_on:
       - api
 
 networks:
   front-tier:
+    driver: overlay
   back-tier:
+    driver: overlay
     internal: true
 
 volumes:
-  db-data:
   redis-data:
+  nfs-postgres-data:
+    driver: local
+    driver_opts:
+      type: "nfs"
+      o: "addr=192.168.10.103,rw,nolock,soft"
+      device: ":/var/nfs/postgres_data"
