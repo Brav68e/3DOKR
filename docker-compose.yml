@@ -1,9 +1,3 @@
-# Deploiement local : docker compose up -d --build
-#
-# Reseaux :
-#   front-tier : vote + result, seuls services exposes a l'exterieur
-#   back-tier  : tous les services (internal : pas d'acces Internet)
-
 x-restart: &restart
   restart: unless-stopped
 
@@ -50,8 +44,7 @@ services:
       - "${VOTE_PORT:-8080}:8080"
     networks: [front-tier]
     depends_on:
-      redis:
-        condition: service_healthy
+      - redis
 
   worker:
     <<: *restart
@@ -65,10 +58,8 @@ services:
       POSTGRES_DB: ${POSTGRES_DB:-postgres}
     networks: [back-tier]
     depends_on:
-      redis:
-        condition: service_healthy
-      db:
-        condition: service_healthy
+      - redis
+      - db
 
   api:
     <<: *restart
@@ -78,8 +69,7 @@ services:
       DATABASE_URL: postgres://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@db:5432/${POSTGRES_DB:-postgres}
     networks: [back-tier, front-tier]
     depends_on:
-      db:
-        condition: service_healthy
+      - db
 
   result:
     <<: *restart
@@ -91,8 +81,7 @@ services:
       - "${RESULT_PORT:-8081}:8888"
     networks: [front-tier]
     depends_on:
-      api:
-        condition: service_healthy
+      - api
 
 networks:
   front-tier:
