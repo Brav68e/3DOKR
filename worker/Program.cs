@@ -1,5 +1,6 @@
 using System;
 using System.Data.Common;
+using System.IO;
 using System.Linq;
 using System.Net;
 using System.Net.Sockets;
@@ -16,8 +17,10 @@ namespace Worker
         {
             try
             {
-                var pgsql = OpenDbConnection("Server=localhost;Username=postgres;Password=postgres;");
-                var redisConn = OpenRedisConnection("localhost");
+                var pgConnectionString = BuildConnectionString();
+                var redisHost = Environment.GetEnvironmentVariable("REDIS_HOST") ?? "redis";
+                var pgsql = OpenDbConnection(pgConnectionString);
+                var redisConn = OpenRedisConnection(redisHost);
                 var redis = redisConn.GetDatabase();
 
                 var keepAliveCommand = pgsql.CreateCommand();
@@ -27,11 +30,12 @@ namespace Worker
                 while (true)
                 {
                     Thread.Sleep(100);
+                    Heartbeat();
 
                     // Se reconnecter à Redis si la connexion est perdue
                     if (redisConn == null || !redisConn.IsConnected) {
                         Console.WriteLine("Reconnecting Redis");
-                        redisConn = OpenRedisConnection("localhost");
+                        redisConn = OpenRedisConnection(redisHost);
                         redis = redisConn.GetDatabase();
                     }
                     string json = redis.ListLeftPopAsync("votes").Result;
@@ -44,12 +48,12 @@ namespace Worker
                         if (!pgsql.State.Equals(System.Data.ConnectionState.Open))
                         {
                             Console.WriteLine("Reconnecting DB");
-                            pgsql = OpenDbConnection("Server=localhost;Username=postgres;Password=postgres;");
+                            pgsql = OpenDbConnection(pgConnectionString);
+                            keepAliveCommand = pgsql.CreateCommand();
+                            keepAliveCommand.CommandText = "SELECT 1";
                         }
-                        else
-                        {
-                            UpdateVote(pgsql, vote.voter_id, vote.vote);
-                        }
+                        // Le vote est toujours enregistre (il etait perdu apres une reconnexion)
+                        UpdateVote(pgsql, vote.voter_id, vote.vote);
                     }
                     else
                     {
@@ -62,6 +66,25 @@ namespace Worker
                 Console.Error.WriteLine(ex.ToString());
                 return 1;
             }
+        }
+
+        // Parametres PostgreSQL lus dans l'environnement (valeurs par defaut = docker compose)
+        private static string BuildConnectionString()
+        {
+            var host = Environment.GetEnvironmentVariable("POSTGRES_HOST") ?? "db";
+            var user = Environment.GetEnvironmentVariable("POSTGRES_USER") ?? "postgres";
+            var password = Environment.GetEnvironmentVariable("POSTGRES_PASSWORD") ?? "postgres";
+            var database = Environment.GetEnvironmentVariable("POSTGRES_DB") ?? "postgres";
+            return $"Server={host};Username={user};Password={password};Database={database};";
+        }
+
+        // Fichier dont la date de modification sert de sonde de sante Docker (HEALTHCHECK)
+        private static DateTime lastBeat = DateTime.MinValue;
+        private static void Heartbeat()
+        {
+            if ((DateTime.UtcNow - lastBeat).TotalSeconds < 5) return;
+            lastBeat = DateTime.UtcNow;
+            File.WriteAllText("/tmp/healthy", lastBeat.ToString("o"));
         }
 
         private static NpgsqlConnection OpenDbConnection(string connectionString)
@@ -102,20 +125,20 @@ namespace Worker
 
         private static ConnectionMultiplexer OpenRedisConnection(string hostname)
         {
-            // Use IP address to workaround https://github.com/StackExchange/StackExchange.Redis/issues/410
-            var ipAddress = GetIp(hostname);
-            Console.WriteLine($"Found redis at {ipAddress}");
-
             while (true)
             {
                 try
                 {
-                    Console.Error.WriteLine("Connecting to redis");
-                    return ConnectionMultiplexer.Connect(ipAddress);
+                    Console.Error.WriteLine($"Connecting to redis at {hostname}...");
+                    // Passer directement "redis" ou "redis:6379" sans passer par GetIp()
+                    var config = ConfigurationOptions.Parse(hostname);
+                    config.ConnectTimeout = 5000;
+                    config.SyncTimeout = 5000;
+                    return ConnectionMultiplexer.Connect(config);
                 }
-                catch (RedisConnectionException)
+                catch (Exception ex)
                 {
-                    Console.Error.WriteLine("Waiting for redis");
+                    Console.Error.WriteLine($"Waiting for redis ({ex.Message})");
                     Thread.Sleep(1000);
                 }
             }
