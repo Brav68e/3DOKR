@@ -13,6 +13,11 @@ services:
     networks:
       - back-tier
       - front-tier
+    healthcheck:
+      test: [ "CMD", "redis-cli", "ping" ]
+      interval: 5s
+      timeout: 3s
+      retries: 5
 
   db:
     <<: *restart
@@ -25,6 +30,12 @@ services:
       - nfs-postgres-data:/var/lib/postgresql/data
     networks:
       - back-tier
+    healthcheck:
+      test: [ "CMD-SHELL", "pg_isready -U postgres -d postgres" ]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 20s
 
   vote:
     image: 127.0.0.1:5000/vote:latest
